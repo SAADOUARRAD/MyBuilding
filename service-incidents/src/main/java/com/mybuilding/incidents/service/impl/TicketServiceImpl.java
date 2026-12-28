@@ -7,8 +7,7 @@ import com.mybuilding.incidents.feignClient.ApartmentDTO;
 import com.mybuilding.incidents.feignClient.ResidentDTO;
 import com.mybuilding.incidents.idempotency.IdempotencyService;
 import com.mybuilding.incidents.service.ResidentsServiceClient;
-import com.mybuilding.incidents.event.IncidentCreatedEvent;
-import com.mybuilding.incidents.messaging.IncidentEventPublisher;
+import com.mybuilding.incidents.messaging.NotificationPublisher;
 import com.mybuilding.incidents.mapper.IncidentMapper;
 import com.mybuilding.incidents.model.StatutTicket;
 import com.mybuilding.incidents.model.Ticket;
@@ -19,10 +18,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
-import java.time.Instant;
 
 @Service
 @Transactional
@@ -33,18 +33,18 @@ public class TicketServiceImpl implements TicketService {
     private final TicketRepository ticketRepository;
     private final IncidentMapper incidentMapper;
     private final ResidentsServiceClient residentsServiceClient;
-    private final IncidentEventPublisher incidentEventPublisher;
+    private final NotificationPublisher notificationPublisher;
     private final IdempotencyService idempotencyService;
 
     public TicketServiceImpl(TicketRepository ticketRepository,
                              IncidentMapper incidentMapper,
                              ResidentsServiceClient residentsServiceClient,
-                             IncidentEventPublisher incidentEventPublisher,
+                             NotificationPublisher notificationPublisher,
                              IdempotencyService idempotencyService) {
         this.ticketRepository = ticketRepository;
         this.incidentMapper = incidentMapper;
         this.residentsServiceClient = residentsServiceClient;
-        this.incidentEventPublisher = incidentEventPublisher;
+        this.notificationPublisher = notificationPublisher;
         this.idempotencyService = idempotencyService;
     }
 
@@ -76,15 +76,42 @@ public class TicketServiceImpl implements TicketService {
         Ticket saved = ticketRepository.save(ticket);
         idempotencyService.register(idempotencyKey, "TICKET");
 
-        incidentEventPublisher.publish(new IncidentCreatedEvent(
+        // Données de notification préparées avant afterCommit (accès aux données du ticket et du résident)
+        final Long ticketId = saved.getId();
+        final String correlationId = idempotencyKey;
+        final String emailDestinataire = recipientEmail;
+        final String emailSujet = "Nouvel incident #" + saved.getId();
+        final String emailContenu = """
+                Un nouvel incident a été créé.
+                Ticket : %d
+                Appartement : %d
+                Priorité : %s
+                Description : %s
+                """.formatted(
                 saved.getId(),
                 saved.getApartmentId(),
-                saved.getDescription(),
                 saved.getPriorite().name(),
-                recipientEmail,
-                Instant.now()
-        ));
+                saved.getDescription()
+        );
+
+        // Exécuté APRÈS le commit de la transaction locale.
+        // Si Kafka est indisponible après le commit, l'événement est perdu (résolu par Outbox au jalon V8).
+        afterCommit(() -> notificationPublisher.envoyer(
+                ticketId, correlationId, emailDestinataire, emailSujet, emailContenu));
         return incidentMapper.toResponseDTO(saved);
+    }
+
+    private void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     @Override

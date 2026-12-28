@@ -1,18 +1,19 @@
 package com.mybuilding.notifications.controller;
 
-import com.mybuilding.incidents.event.IncidentCreatedEvent;
-import com.mybuilding.notifications.messaging.IncidentCreatedConsumer;
+import com.mybuilding.notifications.messaging.NotificationConsumer;
+import com.mybuilding.notifications.messaging.event.NotificationEmailRequestedEvent;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.mock.mockito.MockBean;
 import org.springframework.mail.SimpleMailMessage;
-import org.springframework.mail.javamail.JavaMailSenderImpl;
+import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import java.time.Instant;
+import java.util.UUID;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
@@ -21,7 +22,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @SpringBootTest(properties = {
         "spring.cloud.config.enabled=false",
-        "eureka.client.enabled=false"
+        "eureka.client.enabled=false",
+        "management.health.mail.enabled=false"
 })
 @AutoConfigureMockMvc
 @TestPropertySource(locations = "file:../config-repo/service-notifications.properties")
@@ -31,10 +33,10 @@ class NotificationControllerIntegrationTest {
     private MockMvc mockMvc;
 
     @Autowired
-    private IncidentCreatedConsumer consumer;
+    private NotificationConsumer consumer;
 
     @MockBean
-    private JavaMailSenderImpl mailSender;
+    private JavaMailSender mailSender;
 
     @Test
     void shouldConsumeIncidentEventSendEmailAndExposeLastNotification() throws Exception {
@@ -43,15 +45,17 @@ class NotificationControllerIntegrationTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.status").value(404));
 
-        // Simulation réception RabbitMQ
-        consumer.consume(new IncidentCreatedEvent(
+        // Simulation réception Kafka
+        consumer.recevoir(new NotificationEmailRequestedEvent(
+                UUID.randomUUID(),
+                1,
+                Instant.now().toString(),
+                "INT-KEY-42",
                 42L,
-                1L,
-                "Fuite ascenseur",
-                "HAUTE",
                 "ahmed@mybuilding.ma",
-                Instant.now()
-        ));
+                "Nouvel incident #42",
+                "Un nouvel incident a été créé."
+        ), 0, 0L);
 
         org.mockito.ArgumentCaptor<SimpleMailMessage> captor = org.mockito.ArgumentCaptor.forClass(SimpleMailMessage.class);
         verify(mailSender).send(captor.capture());
