@@ -52,7 +52,9 @@ public class FinanceMapper {
                 payment.getChargeId(),
                 payment.getDate(),
                 payment.getMontant(),
-                payment.getMoyen()
+                payment.getMoyen(),
+                payment.getStatus(),
+                payment.getFailureReason()
         );
     }
 }
