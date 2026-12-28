@@ -3,6 +3,7 @@ package com.mybuilding.finances.controller;
 import com.mybuilding.finances.feignClient.ApartmentDTO;
 import com.mybuilding.finances.feignClient.ResidentDTO;
 import com.mybuilding.finances.feignClient.ResidentsFeignClient;
+import com.mybuilding.finances.messaging.PaymentEventPublisher;
 import feign.FeignException;
 import feign.Request;
 import feign.RequestTemplate;
@@ -21,7 +22,6 @@ import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 
-import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -51,6 +51,9 @@ class ChargeAndPaymentControllerIntegrationTest {
 
     @MockBean
     private ResidentsFeignClient residentsFeignClient;
+
+    @MockBean
+    private PaymentEventPublisher paymentEventPublisher;
 
     @BeforeEach
     void resetCircuitBreaker() {
@@ -84,15 +87,22 @@ class ChargeAndPaymentControllerIntegrationTest {
                 .andExpect(jsonPath("$.apartmentNumero").value("A-101"))
                 .andExpect(jsonPath("$.residentNom").value("Ahmed Alami"));
 
-        // V4 & V6 Paiement valide avec Idempotency-Key -> 201 + PATCH solde résident
+        // Saga EDA : Paiement valide avec Idempotency-Key -> 201 (PENDING) + publication PaymentInitiatedEvent
         mockMvc.perform(post("/api/payments")
                         .header("Idempotency-Key", "INT-PAY-201")
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"chargeId\":1,\"date\":\"2026-11-24\",\"montant\":50.00,\"moyen\":\"VIREMENT\"}"))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.chargeId").value(1));
+                .andExpect(jsonPath("$.chargeId").value(1))
+                .andExpect(jsonPath("$.status").value("PENDING"));
 
-        verify(residentsFeignClient).updateResidentSolde(eq(1L), anyMap());
+        verify(paymentEventPublisher).publishPaymentInitiated(
+                org.mockito.ArgumentMatchers.anyLong(),
+                eq(1L),
+                eq(1L),
+                eq(new BigDecimal("50.00")),
+                eq("INT-PAY-201")
+        );
 
         // Rejeu même clé -> 409
         mockMvc.perform(post("/api/payments")

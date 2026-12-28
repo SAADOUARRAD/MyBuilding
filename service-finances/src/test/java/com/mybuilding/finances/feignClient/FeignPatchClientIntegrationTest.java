@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.cloud.openfeign.loadbalancer.FeignBlockingLoadBalancerClient;
+import org.springframework.cloud.openfeign.loadbalancer.RetryableFeignBlockingLoadBalancerClient;
 
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -29,9 +30,11 @@ class FeignPatchClientIntegrationTest {
 
     @Test
     void shouldUseApacheHttp5ClientAndExecuteHttpPatchWithoutProtocolException() throws Exception {
-        Client delegate = feignClient instanceof FeignBlockingLoadBalancerClient lb
-                ? lb.getDelegate()
-                : feignClient;
+        Client delegate = switch (feignClient) {
+            case FeignBlockingLoadBalancerClient lb -> lb.getDelegate();
+            case RetryableFeignBlockingLoadBalancerClient rlb -> rlb.getDelegate();
+            default -> feignClient;
+        };
 
         assertInstanceOf(ApacheHttp5Client.class, delegate,
                 "OpenFeign doit déléguer à ApacheHttp5Client (feign-hc5) pour supporter HTTP PATCH");

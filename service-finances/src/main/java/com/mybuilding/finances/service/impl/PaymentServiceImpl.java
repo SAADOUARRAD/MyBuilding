@@ -5,8 +5,10 @@ import com.mybuilding.finances.dto.PaymentResponseDTO;
 import com.mybuilding.finances.feignClient.ApartmentDTO;
 import com.mybuilding.finances.idempotency.IdempotencyService;
 import com.mybuilding.finances.mapper.FinanceMapper;
+import com.mybuilding.finances.messaging.PaymentEventPublisher;
 import com.mybuilding.finances.model.Charge;
 import com.mybuilding.finances.model.Payment;
+import com.mybuilding.finances.model.PaymentStatus;
 import com.mybuilding.finances.model.StatutCharge;
 import com.mybuilding.finances.repository.ChargeRepository;
 import com.mybuilding.finances.repository.PaymentRepository;
@@ -17,12 +19,12 @@ import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 @Service
 @Transactional
@@ -35,17 +37,20 @@ public class PaymentServiceImpl implements PaymentService {
     private final FinanceMapper financeMapper;
     private final ResidentsServiceClient residentsServiceClient;
     private final IdempotencyService idempotencyService;
+    private final PaymentEventPublisher paymentEventPublisher;
 
     public PaymentServiceImpl(PaymentRepository paymentRepository,
                               ChargeRepository chargeRepository,
                               FinanceMapper financeMapper,
                               ResidentsServiceClient residentsServiceClient,
-                              IdempotencyService idempotencyService) {
+                              IdempotencyService idempotencyService,
+                              PaymentEventPublisher paymentEventPublisher) {
         this.paymentRepository = paymentRepository;
         this.chargeRepository = chargeRepository;
         this.financeMapper = financeMapper;
         this.residentsServiceClient = residentsServiceClient;
         this.idempotencyService = idempotencyService;
+        this.paymentEventPublisher = paymentEventPublisher;
     }
 
     @Override
@@ -81,23 +86,39 @@ public class PaymentServiceImpl implements PaymentService {
         }
         chargeRepository.save(charge);
 
+        ApartmentDTO apartment = residentsServiceClient.getApartmentById(charge.getApartmentId());
+        Long residentId = (apartment != null && !ResidentsServiceClient.isFallbackApartment(apartment))
+                ? apartment.getResidentId()
+                : null;
+
         Payment payment = financeMapper.toEntity(dto);
+        payment.setStatus(residentId != null ? PaymentStatus.PENDING : PaymentStatus.COMPLETED);
         Payment saved = paymentRepository.save(payment);
         idempotencyService.register(idempotencyKey, "PAYMENT");
 
-        // --- Jalon V4 & V6 : Mise à jour résiliente du solde du résident via OpenFeign ---
-        try {
-            ApartmentDTO apartment = residentsServiceClient.getApartmentById(charge.getApartmentId());
-            if (!ResidentsServiceClient.isFallbackApartment(apartment) && apartment.getResidentId() != null) {
-                Map<String, Object> payload = new HashMap<>();
-                payload.put("delta", dto.getMontant().negate()); // delta négatif = débit
-                residentsServiceClient.updateResidentSolde(apartment.getResidentId(), payload);
-            }
-        } catch (Exception e) {
-            log.warn("Mise à jour distante du solde différée pour la charge #{}: {}", charge.getId(), e.getMessage());
+        // --- Saga chorégraphiée (Kafka) : publication après commit de la transaction locale ---
+        if (residentId != null) {
+            final Long paymentId = saved.getId();
+            final Long chargeId = charge.getId();
+            final BigDecimal montant = dto.getMontant();
+            afterCommit(() -> paymentEventPublisher.publishPaymentInitiated(
+                    paymentId, chargeId, residentId, montant, idempotencyKey));
         }
 
         return financeMapper.toResponseDTO(saved);
+    }
+
+    private void afterCommit(Runnable action) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    action.run();
+                }
+            });
+        } else {
+            action.run();
+        }
     }
 
     @Override

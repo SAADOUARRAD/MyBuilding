@@ -32,6 +32,14 @@ public class Payment {
     @Column(nullable = false)
     private MoyenPaiement moyen;
 
+    @NotNull
+    @Enumerated(EnumType.STRING)
+    @Column(nullable = false)
+    private PaymentStatus status = PaymentStatus.PENDING;
+
+    @Column(length = 500)
+    private String failureReason;
+
     public Payment() {}
 
     public Payment(Long chargeId, LocalDate date, BigDecimal montant, MoyenPaiement moyen) {
@@ -55,4 +63,10 @@ public class Payment {
 
     public MoyenPaiement getMoyen() { return moyen; }
     public void setMoyen(MoyenPaiement moyen) { this.moyen = moyen; }
+
+    public PaymentStatus getStatus() { return status; }
+    public void setStatus(PaymentStatus status) { this.status = status; }
+
+    public String getFailureReason() { return failureReason; }
+    public void setFailureReason(String failureReason) { this.failureReason = failureReason; }
 }
